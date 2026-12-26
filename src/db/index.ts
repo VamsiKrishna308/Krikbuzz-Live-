@@ -71,12 +71,28 @@ export const createPool = () => {
     };
 
     if (databaseUrl && (!hasStructuredSql || forceDatabaseUrl)) {
+      let cleanUrl = databaseUrl;
+      let urlDisablesSsl = false;
+      try {
+        const parsed = new URL(databaseUrl);
+        const sslMode = parsed.searchParams.get('sslmode')?.toLowerCase();
+        if (sslMode === 'disable') {
+          urlDisablesSsl = true;
+        } else if (sslMode && sslMode !== 'verify-full') {
+          parsed.searchParams.delete('sslmode');
+          parsed.searchParams.delete('uselibpqcompat');
+          cleanUrl = parsed.toString();
+        }
+      } catch {
+        // Keep raw databaseUrl if URL parsing fails
+      }
       const disableSsl =
+        urlDisablesSsl ||
         process.env['DATABASE_SSL'] === 'false' ||
         /localhost|127\.0\.0\.1/i.test(databaseUrl);
       global._postgresPool = new Pool({
         ...baseOptions,
-        connectionString: databaseUrl,
+        connectionString: cleanUrl,
         ssl: disableSsl ? undefined : { rejectUnauthorized: false },
       });
     } else {

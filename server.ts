@@ -177,9 +177,26 @@ function guardMutation(req: Request, res: Response): boolean {
 }
 
 // ---------- Health & Capabilities ----------
-app.get('/api/health', (_req, res) => {
+app.get('/api/health', async (_req, res) => {
+  let dbOk = false;
+  let dbCode: string | undefined;
+  try {
+    await db.execute(sql`SELECT 1`);
+    dbOk = true;
+  } catch (err) {
+    const rawCode =
+      (err as { code?: unknown })?.code ??
+      (err as { cause?: { code?: unknown } })?.cause?.code;
+    if (typeof rawCode === 'string' && /^[A-Za-z0-9_]{2,40}$/.test(rawCode)) {
+      dbCode = rawCode;
+    } else {
+      dbCode = 'DB_ERROR';
+    }
+  }
   res.json({
     status: 'ok',
+    db: dbOk,
+    ...(dbCode ? { dbCode } : {}),
     redisPubSub: isRedisPubSubActive(),
     webPush: getPushConfig().enabled,
   });
