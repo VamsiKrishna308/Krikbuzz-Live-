@@ -1,4 +1,5 @@
 import { eq } from 'drizzle-orm';
+import { ensureDatabaseSchema } from '../db/bootstrapSchema.ts';
 import { db, isTransientDbError } from '../db/index.ts';
 import { innings, matches, matchState, players, teams } from '../db/schema.ts';
 
@@ -137,19 +138,38 @@ const TEAM_ROSTERS: Record<string, Array<{ name: string; role: string; bat: stri
 let seededOnce = false;
 let seedInFlight: Promise<void> | null = null;
 
+function isUndefinedTableError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { code?: unknown; message?: unknown; cause?: { code?: unknown; message?: unknown } };
+  const code = typeof e.code === 'string' ? e.code : typeof e.cause?.code === 'string' ? e.cause.code : '';
+  if (code === '42P01') return true;
+  const message = `${typeof e.message === 'string' ? e.message : ''} ${typeof e.cause?.message === 'string' ? e.cause.message : ''}`;
+  return /relation\s+".+"\s+does not exist/i.test(message);
+}
+
 async function runSeedWithRetry(): Promise<void> {
   const maxAttempts = 5;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      // Fast path: skip 75+ inserts when the database is already seeded
-      const [existingDemo] = await db
-        .select({
-          matchId: matchState.matchId,
-          simulatorRunning: matchState.simulatorRunning,
-        })
-        .from(matchState)
-        .where(eq(matchState.matchId, 'demo'))
-        .limit(1);
+      // Fast path: check existing schema first (no DDL needed when tables already exist,
+      // which also avoids permission denied errors on restricted runtime DB users).
+      let existingDemo: { matchId: string; simulatorRunning: boolean } | undefined;
+      try {
+        [existingDemo] = await db
+          .select({
+            matchId: matchState.matchId,
+            simulatorRunning: matchState.simulatorRunning,
+          })
+          .from(matchState)
+          .where(eq(matchState.matchId, 'demo'))
+          .limit(1);
+      } catch (lookupErr) {
+        if (isUndefinedTableError(lookupErr)) {
+          await ensureDatabaseSchema();
+        } else {
+          throw lookupErr;
+        }
+      }
 
       if (existingDemo) {
         if (!existingDemo.simulatorRunning) {

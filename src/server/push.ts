@@ -24,6 +24,16 @@ let tableReady = false;
 
 async function ensurePushSubscriptionsTable(): Promise<void> {
   if (tableReady) return;
+  try {
+    const check = await db.execute(sql`SELECT to_regclass('public.push_subscriptions') AS tbl`);
+    const rows = (check as unknown as { rows?: Array<{ tbl?: string | null }> }).rows ?? [];
+    if (rows[0]?.tbl) {
+      tableReady = true;
+      return;
+    }
+  } catch {
+    // Fall through to CREATE TABLE IF NOT EXISTS on databases where to_regclass is unavailable.
+  }
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS "push_subscriptions" (
       "id" serial PRIMARY KEY NOT NULL,
