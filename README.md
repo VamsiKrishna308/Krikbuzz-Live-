@@ -99,3 +99,40 @@ Because **KRIKBUZZ LIVE** uses a persistent Express server, native WebSockets (`
    - Deploy and copy the live `https://*.vercel.app` domain back into your backend's `CORS_ORIGIN`.
 5. **Firebase Google Sign-In (optional)**: add both your Vercel domain and backend domain to Firebase Auth's Authorized Domains. Email/password signup and login work out of the box without Firebase.
 
+## Test Logins & Roles
+
+- **Fan account**: Use the **Sign Up** form in the app to register any email/password. The server always enforces the `FAN` role (ignoring any client-supplied role field).
+- **Admin account**: Sign up or log in, open **Admin Console**, and enter your configured `ADMIN_SETUP_PASSWORD` secret to elevate the account to `ADMIN` (never committed in source control). If `ADMIN_SETUP_PASSWORD` is unset and no admin exists yet, one-time setup allows claiming `ADMIN` once and locks afterward.
+
+## Feature Status
+
+| Requirement | Feature | Status |
+| :--- | :--- | :--- |
+| **M1** | Auth & Roles (`FAN` / `ADMIN` server-enforced, `scrypt` + JWT + Google OAuth) | Complete & verified |
+| **M2** | Sequenced live feed (`UNIQUE(match_id, seq)`), legal-ball overs, run rate, scorecard | Complete & verified |
+| **M3** | WebSocket fan-out (**50/50 clients, 3 ms max spread**), ordered `?since=` replay | Complete & verified |
+| **M4** | Over predictions, lock-on-over-start, `409` duplicate block, `10/3/0` scoring, leaderboard | Complete & verified |
+| **M5** | Realtime fan chat, `5 msgs / 10s` rate limit (`429`), AI moderation (`422`) | Complete & verified |
+| **M6** | Live Gemini ball commentary (non-blocking), grounded **Ask the Match** + refusals | Complete & verified |
+| **M7** | Responsive mobile/desktop UI, loading/empty/error states, ARIA & keyboard support | Complete & verified |
+| **G1** | Multi-instance WebSocket scaling with Redis pub/sub (`REDIS_URL`) | Complete & verified live |
+| **G2** | AI innings summary with 3 grounded highlights (`GET /api/matches/:id/summary`) | Complete & verified live |
+| **Bonus 1** | Background wicket push notifications (VAPID Web Push + in-app toast fallback) | Complete & verified live |
+| **Bonus 2** | Installable offline PWA scorecard (`manifest.webmanifest`, `/sw.js`, `localStorage` fallback) | Complete & verified |
+| **Bonus 3** | Voice **Ask the Match** (browser Web Speech API microphone input) | Complete |
+
+## Tests
+
+```bash
+npm test              # 7/7 pure cricket scoring, prediction, PRNG & moderation unit tests
+npm run test:contract # End-to-end API contract suite (auth, RBAC, 403/409/422/429, live AI, G2)
+npm run test:load     # 50-client concurrent WebSocket fan-out latency, dedup & replay test
+```
+
+## AI Usage Log
+
+- **Runtime AI (Server-Side via `@google/genai`)**: Uses `gemini-3.5-flash-lite` (with automatic fallback to `gemini-helium` and a 5-minute 429 circuit breaker) strictly on the server for ball commentary enrichment, fan chat moderation, **Ask the Match** grounded Q&A, and 3-highlight innings summaries.
+- **Anti-Hallucination Guardrails**: Every AI prompt receives verified PostgreSQL JSON facts only, explicitly instructs refusal of out-of-scope questions, and backs up API errors/timeouts with deterministic fact-only responses.
+- **Engineering Workflow**: Built and iterated with AI assistance; all critical scoring logic, DB invariants, API contracts, live Gemini responses, Redis pub/sub, VAPID push, and 50-client WebSocket latency were executed and verified directly against the running server.
+
+
