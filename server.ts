@@ -9,7 +9,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { and, asc, desc, eq, sql } from 'drizzle-orm';
 import { createServer as createViteServer } from 'vite';
 
-import { db, isTransientDbError } from './src/db/index.ts';
+import { db, isTransientDbError, withTransientDbRetry } from './src/db/index.ts';
 import {
   ballEvents,
   chatMessages,
@@ -180,23 +180,39 @@ function guardMutation(req: Request, res: Response): boolean {
 app.get('/api/health', async (_req, res) => {
   let dbOk = false;
   let dbCode: string | undefined;
+  let schemaOk = false;
+  let schemaCode: string | undefined;
   try {
     await db.execute(sql`SELECT 1`);
     dbOk = true;
+    try {
+      await db.execute(sql`SELECT 1 FROM "match_state" LIMIT 1`);
+      await db.execute(sql`SELECT 1 FROM "prediction_scores" LIMIT 1`);
+      schemaOk = true;
+    } catch (sErr) {
+      const rawCode =
+        (sErr as { code?: unknown })?.code ??
+        (sErr as { cause?: { code?: unknown } })?.cause?.code;
+      schemaCode =
+        typeof rawCode === 'string' && /^[A-Za-z0-9_]{2,40}$/.test(rawCode)
+          ? rawCode
+          : 'SCHEMA_ERROR';
+    }
   } catch (err) {
     const rawCode =
       (err as { code?: unknown })?.code ??
       (err as { cause?: { code?: unknown } })?.cause?.code;
-    if (typeof rawCode === 'string' && /^[A-Za-z0-9_]{2,40}$/.test(rawCode)) {
-      dbCode = rawCode;
-    } else {
-      dbCode = 'DB_ERROR';
-    }
+    dbCode =
+      typeof rawCode === 'string' && /^[A-Za-z0-9_]{2,40}$/.test(rawCode)
+        ? rawCode
+        : 'DB_ERROR';
   }
   res.json({
     status: 'ok',
     db: dbOk,
     ...(dbCode ? { dbCode } : {}),
+    schema: schemaOk,
+    ...(schemaCode ? { schemaCode } : {}),
     redisPubSub: isRedisPubSubActive(),
     webPush: getPushConfig().enabled,
   });
@@ -376,11 +392,13 @@ app.post('/api/auth/logout', (_req: Request, res: Response) => {
 
 app.get('/api/auth/me', optionalAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const adminRows = await db
-      .select({ id: profiles.id })
-      .from(profiles)
-      .where(eq(profiles.role, 'ADMIN'))
-      .limit(1);
+    const adminRows = await withTransientDbRetry(() =>
+      db
+        .select({ id: profiles.id })
+        .from(profiles)
+        .where(eq(profiles.role, 'ADMIN'))
+        .limit(1),
+    );
     const hasAdmin = adminRows.length > 0;
     const hasEnvPasscode = Boolean(process.env['ADMIN_SETUP_PASSWORD']?.trim());
 
@@ -390,6 +408,10 @@ app.get('/api/auth/me', optionalAuth, async (req: AuthRequest, res: Response) =>
       adminPasscodeConfigured: hasEnvPasscode,
     });
   } catch (err) {
+    if (isTransientDbError(err)) {
+      res.status(503).json({ error: 'Database is warming up. Please retry in a moment.' });
+      return;
+    }
     console.error('Auth me failed:', err);
     res.status(500).json({ error: 'Failed to read account state.' });
   }
@@ -446,11 +468,10 @@ app.post('/api/auth/claim-admin', requireAuth, async (req: AuthRequest, res: Res
 app.get('/api/matches', async (_req: Request, res: Response) => {
   try {
     await ensureSeedData();
-    const list = await getAllMatchesWithSummary();
+    const list = await withTransientDbRetry(() => getAllMatchesWithSummary());
     res.json({ matches: list });
   } catch (err) {
     if (isTransientDbError(err)) {
-      console.warn('Database temporarily unavailable while loading matches.');
       res.status(503).json({ error: 'Database is warming up. Please retry in a moment.' });
       return;
     }
@@ -641,9 +662,13 @@ app.get('/api/predictions/me', requireAuth, async (req: AuthRequest, res: Respon
 // ---------- Leaderboard ----------
 app.get('/api/leaderboard', async (_req: Request, res: Response) => {
   try {
-    const entries = await getLeaderboard();
+    const entries = await withTransientDbRetry(() => getLeaderboard());
     res.json({ leaderboard: entries });
   } catch (err) {
+    if (isTransientDbError(err)) {
+      res.status(503).json({ error: 'Database is warming up. Please retry in a moment.' });
+      return;
+    }
     console.error('Leaderboard error:', err);
     res.status(500).json({ error: 'Failed to load leaderboard.' });
   }
@@ -652,9 +677,13 @@ app.get('/api/leaderboard', async (_req: Request, res: Response) => {
 app.get('/api/matches/:id/leaderboard', async (req: Request, res: Response) => {
   try {
     const matchId = String(req.params.id);
-    const entries = await getLeaderboard(matchId);
+    const entries = await withTransientDbRetry(() => getLeaderboard(matchId));
     res.json({ leaderboard: entries });
   } catch (err) {
+    if (isTransientDbError(err)) {
+      res.status(503).json({ error: 'Database is warming up. Please retry in a moment.' });
+      return;
+    }
     console.error('Match leaderboard error:', err);
     res.status(500).json({ error: 'Failed to load match leaderboard.' });
   }

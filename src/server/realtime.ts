@@ -1,7 +1,34 @@
 import crypto from 'node:crypto';
 import { createClient } from 'redis';
 
-const CHANNEL_NAME = 'krikbuzz:ws:events';
+function resolveChannelName(): string {
+  const explicit = process.env['REDIS_CHANNEL']?.trim();
+  if (explicit) return explicit;
+  const dbUrl = process.env['DATABASE_URL']?.trim();
+  const hasStructuredSql = Boolean(
+    process.env['SQL_HOST']?.trim() &&
+      process.env['SQL_USER']?.trim() &&
+      process.env['SQL_PASSWORD'] &&
+      process.env['SQL_DB_NAME']?.trim(),
+  );
+  const forceDatabaseUrl = process.env['USE_DATABASE_URL'] === 'true';
+
+  let scope = 'local';
+  if (dbUrl && (!hasStructuredSql || forceDatabaseUrl)) {
+    try {
+      const parsed = new URL(dbUrl);
+      scope = `${parsed.hostname}:${parsed.port || '5432'}${parsed.pathname}`;
+    } catch {
+      scope = dbUrl;
+    }
+  } else if (hasStructuredSql) {
+    scope = `${process.env['SQL_HOST']?.trim()}:${process.env['SQL_DB_NAME']?.trim()}`;
+  }
+  const hash = crypto.createHash('sha256').update(scope).digest('hex').slice(0, 12);
+  return `krikbuzz:ws:events:${hash}`;
+}
+
+const CHANNEL_NAME = resolveChannelName();
 const ORIGIN_ID = `kb-hub-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
 
 type LocalBroadcastFn = (matchId: string, payload: Record<string, unknown>) => void;

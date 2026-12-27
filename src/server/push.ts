@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 import type * as WebPushTypes from 'web-push';
 import { sql } from 'drizzle-orm';
-import { db } from '../db/index.ts';
+import { db, isTransientDbError, withTransientDbRetry } from '../db/index.ts';
 
 const require = createRequire(import.meta.url);
 const webpush = require('web-push') as typeof WebPushTypes;
@@ -21,30 +21,52 @@ if (publicKey && privateKey) {
 }
 
 let tableReady = false;
+let ddlDeniedUntil = 0;
 
-async function ensurePushSubscriptionsTable(): Promise<void> {
-  if (tableReady) return;
+function getPgCode(err: unknown): string {
+  const e = err as { code?: unknown; cause?: { code?: unknown } };
+  if (typeof e?.code === 'string') return e.code;
+  if (typeof e?.cause?.code === 'string') return e.cause.code;
+  return '';
+}
+
+async function ensurePushSubscriptionsTable(): Promise<boolean> {
+  if (tableReady) return true;
+  if (Date.now() < ddlDeniedUntil) return false;
   try {
-    const check = await db.execute(sql`SELECT to_regclass('public.push_subscriptions') AS tbl`);
+    const check = await withTransientDbRetry(() =>
+      db.execute(sql`SELECT to_regclass('public.push_subscriptions') AS tbl`),
+    );
     const rows = (check as unknown as { rows?: Array<{ tbl?: string | null }> }).rows ?? [];
     if (rows[0]?.tbl) {
       tableReady = true;
-      return;
+      return true;
     }
-  } catch {
+  } catch (err) {
+    if (isTransientDbError(err)) return false;
     // Fall through to CREATE TABLE IF NOT EXISTS on databases where to_regclass is unavailable.
   }
-  await db.execute(sql`
-    CREATE TABLE IF NOT EXISTS "push_subscriptions" (
-      "id" serial PRIMARY KEY NOT NULL,
-      "match_id" text NOT NULL,
-      "endpoint" text NOT NULL UNIQUE,
-      "p256dh" text NOT NULL,
-      "auth" text NOT NULL,
-      "created_at" timestamp DEFAULT now() NOT NULL
-    )
-  `);
-  tableReady = true;
+  try {
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS "push_subscriptions" (
+        "id" serial PRIMARY KEY NOT NULL,
+        "match_id" text NOT NULL,
+        "endpoint" text NOT NULL UNIQUE,
+        "p256dh" text NOT NULL,
+        "auth" text NOT NULL,
+        "created_at" timestamp DEFAULT now() NOT NULL
+      )
+    `);
+    tableReady = true;
+    return true;
+  } catch (err) {
+    const code = getPgCode(err);
+    if (code === '42501') {
+      ddlDeniedUntil = Date.now() + 5 * 60 * 1000;
+      return false;
+    }
+    throw err;
+  }
 }
 
 export function getPushConfig(): { enabled: boolean; publicKey: string | null } {
@@ -60,7 +82,10 @@ export async function savePushSubscription(input: {
   p256dh: string;
   auth: string;
 }): Promise<void> {
-  await ensurePushSubscriptionsTable();
+  const ready = await ensurePushSubscriptionsTable();
+  if (!ready) {
+    throw new Error('Push subscription storage is temporarily unavailable.');
+  }
   await db.execute(sql`
     INSERT INTO "push_subscriptions" ("match_id", "endpoint", "p256dh", "auth")
     VALUES (${input.matchId}, ${input.endpoint}, ${input.p256dh}, ${input.auth})
@@ -72,7 +97,8 @@ export async function savePushSubscription(input: {
 }
 
 export async function deletePushSubscription(endpoint: string): Promise<void> {
-  await ensurePushSubscriptionsTable();
+  const ready = await ensurePushSubscriptionsTable();
+  if (!ready) return;
   await db.execute(sql`
     DELETE FROM "push_subscriptions" WHERE "endpoint" = ${endpoint}
   `);
@@ -85,12 +111,15 @@ export async function sendWicketPushNotification(
   if (!vapidConfigured) return;
 
   try {
-    await ensurePushSubscriptionsTable();
-    const res = await db.execute(sql`
-      SELECT "endpoint", "p256dh", "auth"
-      FROM "push_subscriptions"
-      WHERE "match_id" = ${matchId} OR "match_id" = '*'
-    `);
+    const ready = await ensurePushSubscriptionsTable();
+    if (!ready) return;
+    const res = await withTransientDbRetry(() =>
+      db.execute(sql`
+        SELECT "endpoint", "p256dh", "auth"
+        FROM "push_subscriptions"
+        WHERE "match_id" = ${matchId} OR "match_id" = '*'
+      `),
+    );
     const rows = (res as unknown as { rows?: Array<{ endpoint: string; p256dh: string; auth: string }> }).rows ?? [];
     if (rows.length === 0) return;
 
@@ -123,6 +152,9 @@ export async function sendWicketPushNotification(
       }),
     );
   } catch (err) {
+    if (isTransientDbError(err)) {
+      return;
+    }
     console.warn('Wicket web push dispatch skipped:', err instanceof Error ? err.message : err);
   }
 }

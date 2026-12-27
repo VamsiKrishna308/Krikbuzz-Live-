@@ -43,6 +43,26 @@ export function isTransientDbError(err: unknown): boolean {
   return false;
 }
 
+export async function withTransientDbRetry<T>(
+  operation: () => Promise<T>,
+  retries = 1,
+  delayMs = 250,
+): Promise<T> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      return await operation();
+    } catch (err) {
+      lastErr = err;
+      if (!isTransientDbError(err) || attempt === retries) {
+        throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, delayMs * (attempt + 1)));
+    }
+  }
+  throw lastErr;
+}
+
 function logPgError(scope: string, err: unknown): void {
   const msg = err instanceof Error ? err.message : String(err);
   if (isTransientDbError(err)) {

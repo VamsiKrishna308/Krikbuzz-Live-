@@ -1,4 +1,4 @@
-const CACHE_NAME = 'krikbuzz-live-v1';
+const CACHE_NAME = 'krikbuzz-live-v2';
 const APP_SHELL = ['/', '/index.html', '/manifest.webmanifest', '/pwa-192x192.png', '/pwa-512x512.png'];
 
 self.addEventListener('install', (event) => {
@@ -53,7 +53,23 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Stale-while-revalidate for static assets & SPA shell
+  // Network-first for HTML navigations so fresh deploys never load stale index.html / old asset hashes
+  if (request.mode === 'navigate') {
+    event.respondWith(
+      fetch(request)
+        .then((response) => {
+          if (response.ok) {
+            const copy = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+          }
+          return response;
+        })
+        .catch(() => caches.match(request).then((c) => c || caches.match('/'))),
+    );
+    return;
+  }
+
+  // Stale-while-revalidate for hashed static assets
   event.respondWith(
     caches.match(request).then((cached) => {
       const fetchPromise = fetch(request)
@@ -64,7 +80,7 @@ self.addEventListener('fetch', (event) => {
           }
           return response;
         })
-        .catch(() => cached || (request.mode === 'navigate' ? caches.match('/') : undefined));
+        .catch(() => cached);
       return cached || fetchPromise;
     }),
   );

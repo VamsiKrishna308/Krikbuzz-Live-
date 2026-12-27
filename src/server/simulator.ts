@@ -793,10 +793,11 @@ async function runSimulatorTick(): Promise<void> {
             MAX_BACKOFF_MS,
             TICK_INTERVAL_MS * Math.pow(2, Math.min(consecutiveDbErrors, 3)),
           );
-          const msg = err instanceof Error ? err.message : String(err);
-          console.warn(
-            `Simulator skipped tick for match ${row.matchId} after transient DB disconnect (retry in ${nextDelayMs}ms): ${msg.split('\n')[0]}`,
-          );
+          if (consecutiveDbErrors >= 2) {
+            console.warn(
+              `Simulator paused briefly for match ${row.matchId} while DB reconnects (retry in ${nextDelayMs}ms).`,
+            );
+          }
           break;
         }
         console.error(
@@ -812,10 +813,11 @@ async function runSimulatorTick(): Promise<void> {
         MAX_BACKOFF_MS,
         TICK_INTERVAL_MS * Math.pow(2, Math.min(consecutiveDbErrors, 3)),
       );
-      const msg = err instanceof Error ? err.message : String(err);
-      console.warn(
-        `Simulator skipped tick after transient DB disconnect (retry in ${nextDelayMs}ms): ${msg.split('\n')[0]}`,
-      );
+      if (consecutiveDbErrors >= 2) {
+        console.warn(
+          `Simulator paused briefly while DB reconnects (retry in ${nextDelayMs}ms).`,
+        );
+      }
     } else {
       console.error('Simulator tick error:', err instanceof Error ? err.message : err);
     }

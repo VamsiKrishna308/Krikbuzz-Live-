@@ -19,6 +19,7 @@ interface HomePageProps {
   leaderboard: LeaderboardEntryDTO[];
   latestCommentary: CommentaryFeedDTO[];
   loading: boolean;
+  slowLoad?: boolean;
   error: string;
   onRetry: () => void;
   onNavigate: (route: AppRoute) => void;
@@ -29,6 +30,7 @@ export function HomePage({
   leaderboard,
   latestCommentary,
   loading,
+  slowLoad = false,
   error,
   onRetry,
   onNavigate,
@@ -45,7 +47,21 @@ export function HomePage({
 
   if (loading && matches.length === 0) {
     return (
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-8">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-6">
+        {slowLoad && (
+          <div className="rounded-xl bg-[#0D1424] border border-slate-800 px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+            <p className="text-sm text-slate-300">
+              Waking up the live match server—first load can take a few seconds.
+            </p>
+            <button
+              type="button"
+              onClick={onRetry}
+              className="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 font-medium text-xs cursor-pointer"
+            >
+              Retry Now
+            </button>
+          </div>
+        )}
         <div className="h-[340px] rounded-2xl bg-[#0D1424] border border-slate-800 animate-pulse" />
         <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
           {[1, 2, 3].map((k) => (

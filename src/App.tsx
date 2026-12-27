@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AdminDashboard } from './components/AdminDashboard';
 import { AskAIPage } from './components/AskAIPage';
 import { AuthModal } from './components/AuthModal';
@@ -23,18 +23,62 @@ import type {
   UserDTO,
 } from './types';
 
+const DASHBOARD_CACHE_KEY = 'kb_dashboard_cache_v1';
+
+interface DashboardCache {
+  matches: MatchSummaryDTO[];
+  leaderboard: LeaderboardEntryDTO[];
+  latestCommentary: CommentaryFeedDTO[];
+}
+
+function readDashboardCache(): DashboardCache | null {
+  try {
+    const raw = window.localStorage.getItem(DASHBOARD_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<DashboardCache>;
+    if (!Array.isArray(parsed.matches) || parsed.matches.length === 0) return null;
+    return {
+      matches: parsed.matches,
+      leaderboard: Array.isArray(parsed.leaderboard) ? parsed.leaderboard : [],
+      latestCommentary: Array.isArray(parsed.latestCommentary) ? parsed.latestCommentary : [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeDashboardCache(data: DashboardCache): void {
+  try {
+    window.localStorage.setItem(DASHBOARD_CACHE_KEY, JSON.stringify(data));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 export default function App() {
+  const initialCache = useRef<DashboardCache | null>(
+    typeof window !== 'undefined' ? readDashboardCache() : null,
+  );
   const [route, setRoute] = useState<AppRoute>({ name: 'home' });
   const [user, setUser] = useState<UserDTO | null>(null);
   const [adminClaimAvailable, setAdminClaimAvailable] = useState(false);
   const [adminPasscodeConfigured, setAdminPasscodeConfigured] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
 
-  const [matches, setMatches] = useState<MatchSummaryDTO[]>([]);
-  const [leaderboard, setLeaderboard] = useState<LeaderboardEntryDTO[]>([]);
-  const [latestCommentary, setLatestCommentary] = useState<CommentaryFeedDTO[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [matches, setMatches] = useState<MatchSummaryDTO[]>(initialCache.current?.matches ?? []);
+  const [leaderboard, setLeaderboard] = useState<LeaderboardEntryDTO[]>(
+    initialCache.current?.leaderboard ?? [],
+  );
+  const [latestCommentary, setLatestCommentary] = useState<CommentaryFeedDTO[]>(
+    initialCache.current?.latestCommentary ?? [],
+  );
+  const [loading, setLoading] = useState(!initialCache.current);
+  const [slowLoad, setSlowLoad] = useState(false);
   const [error, setError] = useState('');
+
+  const inFlightRef = useRef(false);
+  const hasMatchesRef = useRef(Boolean(initialCache.current?.matches.length));
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const loadSession = useCallback(async () => {
     try {
@@ -42,7 +86,7 @@ export default function App() {
         user: UserDTO | null;
         adminClaimAvailable: boolean;
         adminPasscodeConfigured: boolean;
-      }>('/api/auth/me');
+      }>('/api/auth/me', { timeoutMs: 12000 });
       setUser(data.user);
       setAdminClaimAvailable(data.adminClaimAvailable);
       setAdminPasscodeConfigured(data.adminPasscodeConfigured);
@@ -51,35 +95,82 @@ export default function App() {
     }
   }, []);
 
-  const loadDashboardData = useCallback(async () => {
+  const loadDashboardData = useCallback(async (isRetry = false) => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     try {
-      const [mRes, lbRes, commRes] = await Promise.all([
-        apiFetch<{ matches: MatchSummaryDTO[] }>('/api/matches'),
-        apiFetch<{ leaderboard: LeaderboardEntryDTO[] }>('/api/leaderboard'),
-        apiFetch<{ commentary: CommentaryFeedDTO[] }>('/api/commentary/latest'),
+      const [mRes, lbRes, commRes] = await Promise.allSettled([
+        apiFetch<{ matches: MatchSummaryDTO[] }>('/api/matches', { timeoutMs: 15000 }),
+        apiFetch<{ leaderboard: LeaderboardEntryDTO[] }>('/api/leaderboard', { timeoutMs: 12000 }),
+        apiFetch<{ commentary: CommentaryFeedDTO[] }>('/api/commentary/latest', { timeoutMs: 12000 }),
       ]);
-      setMatches(mRes.matches);
-      setLeaderboard(lbRes.leaderboard);
-      setLatestCommentary(commRes.commentary);
-      setError('');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to reach server.');
+
+      let nextMatches: MatchSummaryDTO[] | null = null;
+      let nextLb: LeaderboardEntryDTO[] | null = null;
+      let nextComm: CommentaryFeedDTO[] | null = null;
+
+      if (mRes.status === 'fulfilled') {
+        nextMatches = mRes.value.matches;
+        hasMatchesRef.current = nextMatches.length > 0;
+        setMatches(nextMatches);
+        setError('');
+      } else if (!hasMatchesRef.current) {
+        const msg =
+          mRes.reason instanceof Error ? mRes.reason.message : 'Unable to reach server.';
+        setError(msg);
+        if (!isRetry) {
+          retryTimerRef.current = setTimeout(() => {
+            void loadDashboardData(true);
+          }, 1500);
+        }
+      }
+
+      if (lbRes.status === 'fulfilled') {
+        nextLb = lbRes.value.leaderboard;
+        setLeaderboard(nextLb);
+      }
+
+      if (commRes.status === 'fulfilled') {
+        nextComm = commRes.value.commentary;
+        setLatestCommentary(nextComm);
+      }
+
+      if (nextMatches && nextMatches.length > 0) {
+        writeDashboardCache({
+          matches: nextMatches,
+          leaderboard: nextLb ?? readDashboardCache()?.leaderboard ?? [],
+          latestCommentary: nextComm ?? readDashboardCache()?.latestCommentary ?? [],
+        });
+      }
     } finally {
+      inFlightRef.current = false;
       setLoading(false);
+      setSlowLoad(false);
     }
   }, []);
 
   useEffect(() => {
     void loadSession();
     void loadDashboardData();
+    const slowTimer = setTimeout(() => {
+      if (!hasMatchesRef.current) {
+        setSlowLoad(true);
+      }
+    }, 2500);
+    return () => {
+      clearTimeout(slowTimer);
+      if (retryTimerRef.current) {
+        clearTimeout(retryTimerRef.current);
+      }
+    };
   }, [loadSession, loadDashboardData]);
 
-  // Keep Home Dashboard live scores fresh every 4s when not inside MatchCentre WebSocket view
+  // Keep Home Dashboard live scores fresh every 5s when not inside MatchCentre WebSocket view
   useEffect(() => {
     if (route.name === 'match') return;
     const timer = setInterval(() => {
       void loadDashboardData();
-    }, 4000);
+    }, 5000);
     return () => clearInterval(timer);
   }, [route.name, loadDashboardData]);
 
@@ -121,9 +212,12 @@ export default function App() {
             leaderboard={leaderboard}
             latestCommentary={latestCommentary}
             loading={loading}
+            slowLoad={slowLoad}
             error={error}
             onRetry={() => {
+              setError('');
               setLoading(true);
+              setSlowLoad(false);
               void loadDashboardData();
             }}
             onNavigate={handleNavigate}
