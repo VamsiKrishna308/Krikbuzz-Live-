@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { X } from 'lucide-react';
 import { apiFetch, ApiError, setSessionToken } from '../lib/api';
-import { signInWithGooglePopup } from '../lib/firebase';
 import type { UserDTO } from '../types';
 
 interface AuthModalProps {
@@ -77,28 +76,6 @@ export function AuthModal({
     }
   };
 
-  const handleGoogleSignIn = async () => {
-    resetError();
-    setLoading(true);
-    try {
-      const cred = await signInWithGooglePopup();
-      const idToken = await cred.user.getIdToken();
-      const data = await apiFetch<{ token: string; user: UserDTO }>('/api/auth/google', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${idToken}` },
-        body: JSON.stringify({ idToken }),
-      });
-      setSessionToken(data.token);
-      onSuccess(data.user);
-      onClose();
-    } catch (err) {
-      console.error('Google Sign-In failed:', err);
-      setError('Google sign-in could not be completed. You can also use email and password below.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
   return (
     <div
       className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
@@ -160,23 +137,7 @@ export function AuthModal({
           </button>
         </div>
 
-        {/* Google Auth */}
-        <button
-          type="button"
-          onClick={handleGoogleSignIn}
-          disabled={loading}
-          className="w-full mt-4 py-2.5 px-4 rounded-lg bg-slate-800/80 hover:bg-slate-700/80 border border-slate-700 text-sm font-medium text-white transition-colors disabled:opacity-50 cursor-pointer"
-        >
-          Continue with Google
-        </button>
-
-        <div className="flex items-center gap-3 my-4 text-xs text-slate-500">
-          <span className="h-px flex-1 bg-slate-800" />
-          <span>or continue with email</span>
-          <span className="h-px flex-1 bg-slate-800" />
-        </div>
-
-        <form onSubmit={handleSubmit} className="space-y-3.5">
+        <form onSubmit={handleSubmit} className="space-y-3.5 mt-5">
           {mode === 'signup' && (
             <div>
               <label htmlFor="auth-name" className="block text-xs font-medium text-slate-300 mb-1">
